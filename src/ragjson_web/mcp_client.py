@@ -1,4 +1,9 @@
-"""Singleton MCP Client — manages ragjson MCP subprocess via stdio."""
+"""MCP Client Pool — multiple ragjson MCP subprocesses for concurrent access.
+
+ragjson MCP handlers are sync functions that block the server's event loop.
+A single subprocess serializes all requests. The pool runs N subprocesses
+and distributes requests round-robin, achieving true parallelism.
+"""
 
 from __future__ import annotations
 
@@ -15,18 +20,14 @@ from pydantic import AnyUrl
 from ragjson_web.config import AppConfig
 
 
-class MCPClientManager:
-    """Manages a persistent MCP connection to ragjson server.
+class _MCPWorker:
+    """A single MCP subprocess connection."""
 
-    Lifecycle is managed externally (FastAPI lifespan).
-    All public methods are async — call them directly from async routes.
-    """
-
-    def __init__(self, config: AppConfig) -> None:
+    def __init__(self, worker_id: int, config: AppConfig) -> None:
+        self._id = worker_id
         self._config = config
         self._session: ClientSession | None = None
         self._healthy: bool = False
-        # Context manager refs for cleanup
         self._stdio_ctx: Any = None
         self._session_ctx: Any = None
 
@@ -35,7 +36,6 @@ class MCPClientManager:
         return self._healthy
 
     async def connect(self) -> None:
-        """Establish MCP connection. Called at lifespan startup."""
         params = StdioServerParameters(
             command=self._config.mcp_command,
             args=self._config.mcp_args,
@@ -44,11 +44,7 @@ class MCPClientManager:
                 "PATH": os.environ.get("PATH", ""),
             },
         )
-        logger.info(
-            "Starting MCP subprocess: {} {}",
-            params.command,
-            " ".join(params.args),
-        )
+        logger.info("Worker #{}: starting MCP subprocess", self._id)
 
         self._stdio_ctx = stdio_client(params)
         read_stream, write_stream = await self._stdio_ctx.__aenter__()
@@ -58,67 +54,128 @@ class MCPClientManager:
 
         await self._session.initialize()
         self._healthy = True
-        logger.info("MCP client connected and initialized")
+        logger.info("Worker #{}: connected", self._id)
 
     async def disconnect(self) -> None:
-        """Tear down MCP connection. Called at lifespan shutdown."""
         self._healthy = False
         if self._session_ctx is not None:
             try:
                 await self._session_ctx.__aexit__(None, None, None)
-            except Exception as e:
-                logger.warning("Error closing MCP session: {}", e)
+            except Exception:
+                pass  # anyio cancel scope may not be in the same task
         if self._stdio_ctx is not None:
             try:
                 await self._stdio_ctx.__aexit__(None, None, None)
-            except Exception as e:
-                logger.warning("Error closing MCP stdio: {}", e)
+            except Exception:
+                pass  # subprocess terminated when parent exits
         self._session = None
         self._session_ctx = None
         self._stdio_ctx = None
-        logger.info("MCP client disconnected")
+        logger.info("Worker #{}: disconnected", self._id)
+
+    async def call_tool(self, name: str, arguments: dict) -> str:
+        if not self._healthy or self._session is None:
+            raise RuntimeError(f"Worker #{self._id} is not connected")
+        result = await self._session.call_tool(name, arguments)
+        return result.content[0].text
+
+    async def read_resource(self, uri: str) -> str:
+        if not self._healthy or self._session is None:
+            raise RuntimeError(f"Worker #{self._id} is not connected")
+        result = await self._session.read_resource(AnyUrl(uri))
+        return result.contents[0].text
+
+
+class MCPClientPool:
+    """Pool of MCP subprocess workers with round-robin dispatch.
+
+    Each worker runs an independent `rag mcp` subprocess.
+    Requests are distributed across healthy workers for parallel execution.
+    """
+
+    def __init__(self, config: AppConfig) -> None:
+        self._config = config
+        self._pool_size = config.mcp_pool_size
+        self._workers: list[_MCPWorker] = []
+        self._next_idx = 0  # round-robin counter
+
+    @property
+    def healthy(self) -> bool:
+        return any(w.healthy for w in self._workers)
+
+    @property
+    def pool_info(self) -> dict:
+        return {
+            "pool_size": self._pool_size,
+            "healthy_workers": sum(1 for w in self._workers if w.healthy),
+            "total_workers": len(self._workers),
+        }
+
+    async def connect(self) -> None:
+        """Start all worker subprocesss sequentially (same task context)."""
+        self._workers = [
+            _MCPWorker(i, self._config) for i in range(self._pool_size)
+        ]
+        for w in self._workers:
+            try:
+                await w.connect()
+            except Exception as e:
+                logger.error("Worker #{}: failed to connect: {}", w._id, e)
+
+        healthy = sum(1 for w in self._workers if w.healthy)
+        logger.info(
+            "MCP pool ready: {}/{} workers healthy", healthy, self._pool_size
+        )
+        if healthy == 0:
+            raise RuntimeError("No MCP workers could connect")
+
+    async def disconnect(self) -> None:
+        """Shut down all worker subprocesss."""
+        for w in self._workers:
+            await w.disconnect()
+        self._workers.clear()
+        logger.info("MCP pool shut down")
+
+    def _pick_worker(self) -> _MCPWorker:
+        """Pick the next healthy worker (round-robin)."""
+        if not self._workers:
+            raise RuntimeError("MCP pool is empty")
+
+        # Try workers in round-robin order
+        for _ in range(self._pool_size):
+            w = self._workers[self._next_idx % self._pool_size]
+            self._next_idx += 1
+            if w.healthy:
+                return w
+
+        raise RuntimeError("No healthy MCP workers available")
 
     async def query(self, q: str, topn: int = 5) -> dict:
-        """Call the query tool for semantic search."""
-        self._ensure_healthy()
-        logger.debug("MCP query: q={!r}, topn={}", q, topn)
-        result = await self._session.call_tool(  # type: ignore[union-attr]
-            "query", {"q": q, "topn": topn}
-        )
-        text = result.content[0].text
+        w = self._pick_worker()
+        logger.debug("Worker #{}: query q={!r}, topn={}", w._id, q, topn)
+        text = await w.call_tool("query", {"q": q, "topn": topn})
         return json.loads(text)
 
     async def list_directory(self, path: str) -> dict:
-        """Read directory resource — list files and subdirs."""
-        self._ensure_healthy()
+        w = self._pick_worker()
         encoded = quote(path, safe="")
         uri = f"ragjson://directory/{encoded}"
-        logger.debug("MCP read_resource: {}", uri)
-        result = await self._session.read_resource(AnyUrl(uri))  # type: ignore[union-attr]
-        text = result.contents[0].text
+        logger.debug("Worker #{}: {}", w._id, uri)
+        text = await w.read_resource(uri)
         return json.loads(text)
 
     async def get_file(self, path: str) -> dict:
-        """Read file resource — get file metadata."""
-        self._ensure_healthy()
+        w = self._pick_worker()
         encoded = quote(path, safe="")
         uri = f"ragjson://file/{encoded}"
-        logger.debug("MCP read_resource: {}", uri)
-        result = await self._session.read_resource(AnyUrl(uri))  # type: ignore[union-attr]
-        text = result.contents[0].text
+        logger.debug("Worker #{}: {}", w._id, uri)
+        text = await w.read_resource(uri)
         return json.loads(text)
 
     async def get_chunks(self, path: str) -> dict:
-        """Read chunks resource — get chunk-level details."""
-        self._ensure_healthy()
+        w = self._pick_worker()
         encoded = quote(path, safe="")
         uri = f"ragjson://chunks/{encoded}"
-        logger.debug("MCP read_resource: {}", uri)
-        result = await self._session.read_resource(AnyUrl(uri))  # type: ignore[union-attr]
-        text = result.contents[0].text
+        logger.debug("Worker #{}: {}", w._id, uri)
+        text = await w.read_resource(uri)
         return json.loads(text)
-
-    def _ensure_healthy(self) -> None:
-        """Raise if MCP connection is not healthy."""
-        if not self._healthy or self._session is None:
-            raise RuntimeError("MCP client is not connected")

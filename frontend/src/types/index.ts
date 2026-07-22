@@ -8,6 +8,7 @@ export interface FileEntry {
   status: string;
   chunks: number;
   indexed: boolean;
+  tracked: boolean;
 }
 
 export interface DirectoryResponse {
@@ -58,5 +59,4 @@ export interface QueryResponse {
 export interface HealthResponse {
   status: string;
   mcp_connected: boolean;
-  kb_root: string;
 }

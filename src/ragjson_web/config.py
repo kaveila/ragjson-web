@@ -20,10 +20,11 @@ class AppConfig(BaseSettings):
     # Knowledge base
     kb_root: str = "/root/ragjson-data/data/"
 
-    # MCP subprocess
+    # MCP subprocess pool
     mcp_command: str = "rag"
     mcp_args: list[str] = ["mcp"]
     mcp_timeout: int = 30
+    mcp_pool_size: int = 3
 
     # Logging
     log_level: str = "INFO"

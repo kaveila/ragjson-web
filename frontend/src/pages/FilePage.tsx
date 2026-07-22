@@ -8,7 +8,8 @@ import { Loading, ErrorBox } from "../components/StatusBadge";
 
 export function FilePage() {
   const params = useParams();
-  const filePath = params["*"] ?? "";
+  // Relative path from KB root: "msdoc.docx" or "subdir1/file.txt"
+  const relativePath = params["*"] ?? "";
 
   const [file, setFile] = useState<FileDetailType | null>(null);
   const [chunks, setChunks] = useState<ChunksResponse | null>(null);
@@ -16,23 +17,23 @@ export function FilePage() {
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    if (!filePath) return;
+    if (!relativePath) return;
     setLoading(true);
     setError(null);
 
-    Promise.all([api.getFile(filePath), api.getChunks(filePath)])
+    Promise.all([api.getFile(relativePath), api.getChunks(relativePath)])
       .then(([f, c]) => {
         setFile(f);
         setChunks(c);
       })
       .catch((e: Error) => setError(e.message))
       .finally(() => setLoading(false));
-  }, [filePath]);
+  }, [relativePath]);
 
   return (
     <>
       <div className="breadcrumb" style={{ marginBottom: 16 }}>
-        <Link to="/">← Back to browse</Link>
+        <Link to="/">← Back</Link>
       </div>
       {loading && <Loading />}
       {error && <ErrorBox message={error} />}

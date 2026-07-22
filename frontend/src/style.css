@@ -172,6 +172,7 @@ body {
 }
 
 .badge-embedded { background: #c6f6d5; color: #22543d; }
+.badge-untracked { background: #e2e8f0; color: #4a5568; }
 .badge-initial { background: #fefcbf; color: #744210; }
 .badge-chunking, .badge-embedding { background: #bee3f8; color: #2a4365; }
 .badge-deleted { background: #fed7d7; color: #742a2a; }

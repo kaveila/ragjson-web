@@ -12,7 +12,7 @@ from loguru import logger
 
 from ragjson_web.config import AppConfig
 from ragjson_web.log_setup import setup_logging
-from ragjson_web.mcp_client import MCPClientManager
+from ragjson_web.mcp_client import MCPClientPool
 from ragjson_web.api.router import api_router
 
 
@@ -22,7 +22,7 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
     setup_logging(config)
     logger.info("Creating ragjson-web app, kb_root={}", config.kb_root)
 
-    mcp = MCPClientManager(config)
+    mcp = MCPClientPool(config)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):

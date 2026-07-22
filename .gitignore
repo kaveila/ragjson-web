@@ -22,3 +22,6 @@ logs/
 
 # Environment
 .env
+
+# MCP dev tools config
+.mcp.json

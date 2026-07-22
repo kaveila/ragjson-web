@@ -9,9 +9,6 @@ export function FileDetail({ file }: { file: FileDetailType }) {
         <dt>Status</dt>
         <dd><StatusBadge status={file.status} /></dd>
 
-        <dt>Directory</dt>
-        <dd>{file.dir}</dd>
-
         <dt>MD5 Hash</dt>
         <dd><code>{file.md5_hash}</code></dd>
 

@@ -6,13 +6,10 @@ import { Breadcrumb } from "../components/Breadcrumb";
 import { DirectoryList } from "../components/DirectoryList";
 import { Loading, ErrorBox } from "../components/StatusBadge";
 
-const KB_ROOT = "/root/ragjson-data/data";
-
 export function BrowsePage() {
   const params = useParams();
-  // params["*"] captures the wildcard part of the route
-  const subPath = params["*"] ?? "";
-  const fullPath = subPath ? `${KB_ROOT}/${subPath}` : KB_ROOT;
+  // Relative path from KB root: "" at root, "subdir1" in a subdir
+  const relativePath = params["*"] ?? "";
 
   const [data, setData] = useState<DirectoryResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -22,23 +19,26 @@ export function BrowsePage() {
     setLoading(true);
     setError(null);
     api
-      .listDirectory(fullPath)
+      .listDirectory(relativePath || ".")
       .then(setData)
       .catch((e: Error) => setError(e.message))
       .finally(() => setLoading(false));
-  }, [fullPath]);
+  }, [relativePath]);
+
+  // Link prefix: "" at root, "/subdir1" when inside
+  const linkPrefix = relativePath ? `/${relativePath}` : "";
 
   return (
     <>
       <h1>Knowledge Base</h1>
-      <Breadcrumb path={fullPath} />
+      <Breadcrumb relativePath={relativePath} />
       {loading && <Loading />}
       {error && <ErrorBox message={error} />}
       {data && !loading && (
         <DirectoryList
           subdirs={data.subdirs}
           files={data.files}
-          parentPath={fullPath}
+          linkPrefix={linkPrefix}
         />
       )}
     </>

@@ -4,6 +4,8 @@ from fastapi import APIRouter, HTTPException, Request
 from loguru import logger
 from pydantic import BaseModel, Field
 
+from ragjson_web.api.paths import strip_root
+
 
 router = APIRouter(tags=["query"])
 
@@ -19,9 +21,10 @@ class QueryRequest(BaseModel):
 async def query(body: QueryRequest, request: Request) -> dict:
     """Semantic search across the knowledge base."""
     mcp = request.app.state.mcp
+    kb_root = request.app.state.config.kb_root
+
     try:
         result = await mcp.query(body.q, body.topn)
-        return result
     except RuntimeError as e:
         logger.error("MCP error during query: {}", e)
         raise HTTPException(status_code=503, detail=str(e))
@@ -29,14 +32,20 @@ async def query(body: QueryRequest, request: Request) -> dict:
         logger.error("Unexpected error during query: {}", e)
         raise HTTPException(status_code=500, detail=str(e))
 
+    # Strip absolute paths from results
+    for r in result.get("results", []):
+        if "source" in r:
+            r["source"] = strip_root(r["source"], kb_root)
+
+    return result
+
 
 @router.get("/health")
 async def health(request: Request) -> dict:
-    """Health check — MCP connection status."""
-    config = request.app.state.config
+    """Health check — MCP pool status."""
     mcp = request.app.state.mcp
     return {
         "status": "ok" if mcp.healthy else "degraded",
         "mcp_connected": mcp.healthy,
-        "kb_root": config.kb_root,
+        "mcp_pool": mcp.pool_info,
     }
