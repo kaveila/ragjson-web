@@ -58,7 +58,7 @@ export function QueryPage() {
           {results.results.length === 0 && <Empty>No results found.</Empty>}
           {results.results.map((r, i) => (
             <div key={i} className="result-card">
-              <div className="result-source">{r.source.split("/").pop()}</div>
+              <div className="result-source">{r.source?.split("/").pop() ?? ""}</div>
               <div className="result-content">{r.content}</div>
               <div className="result-score">
                 Score: {r.score !== null ? r.score.toFixed(4) : "N/A"}

@@ -69,8 +69,19 @@ async def list_directory(path: str, request: Request) -> dict:
         logger.error("Filesystem scan error: {}", e)
         subdirs, all_file_names = [], []
 
-    # Build tracked file lookup from MCP data
-    tracked_files = {f["name"]: f for f in mcp_result.get("files", [])}
+    # Build tracked file lookup from MCP data.
+    # Per RAG-Storage-Spec v2.4 §4.3, tracked subdirectories get a marker
+    # file <dirname>.ragjson (content: {"ragjson_version": "2.4"}) inside
+    # .rag/. The MCP tool lists these markers as regular files with status
+    # INITIAL — exclude any entry whose name matches a subdirectory, so
+    # directory markers don't show up as phantom files.
+    subdir_names = {s["name"] for s in subdirs}
+    subdir_names.update(s.get("name", "") for s in mcp_result.get("subdirs", []))
+    tracked_files = {
+        f["name"]: f
+        for f in mcp_result.get("files", [])
+        if f["name"] not in subdir_names
+    }
 
     # Merge: all files with tracked status
     files = []

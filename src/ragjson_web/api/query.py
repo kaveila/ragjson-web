@@ -32,10 +32,11 @@ async def query(body: QueryRequest, request: Request) -> dict:
         logger.error("Unexpected error during query: {}", e)
         raise HTTPException(status_code=500, detail=str(e))
 
-    # Strip absolute paths from results
+    # Normalize results: the MCP query tool returns "source_path" (absolute),
+    # while the frontend contract expects "source" (relative to kb_root).
     for r in result.get("results", []):
-        if "source" in r:
-            r["source"] = strip_root(r["source"], kb_root)
+        src = r.pop("source_path", None) or r.get("source") or ""
+        r["source"] = strip_root(src, kb_root) if src else ""
 
     return result
 
