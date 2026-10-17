@@ -18,7 +18,7 @@ class AppConfig(BaseSettings):
     debug: bool = False
 
     # Knowledge base
-    kb_root: str = "/root/ragjson-data/data/"
+    kb_root: str = "/home/dacheng/tmp/buyin"
 
     # MCP subprocess pool
     mcp_command: str = "rag"
