@@ -142,15 +142,22 @@ _stop_one() { # $1=name $2=port
     pid=$(_pid "$name")
     if [[ -n "${pid:-}" ]] && kill -0 "$pid" 2>/dev/null; then
         echo "[$name] 停止中 (pid $pid) ..."
-        # 负 pid = 整个进程组(setsid 启动)
-        kill -TERM -- "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null
+        # 先只 TERM 主进程,让应用走优雅关停流程(uvicorn lifespan 会
+        # 依次关闭 rag mcp 子进程);直接杀整个进程组会把子进程在清理
+        # 中途杀掉,导致关停日志报错。超时未退出再升级为整组终止。
+        kill -TERM "$pid" 2>/dev/null
         for i in $(seq 1 10); do
             kill -0 "$pid" 2>/dev/null || break
             sleep 1
         done
         if kill -0 "$pid" 2>/dev/null; then
-            kill -KILL -- "-$pid" 2>/dev/null || kill -KILL "$pid" 2>/dev/null
-            sleep 1
+            echo "[$name] 优雅退出超时,升级为进程组终止"
+            kill -TERM -- "-$pid" 2>/dev/null   # 负 pid = 整个进程组(setsid 启动)
+            sleep 3
+            if kill -0 "$pid" 2>/dev/null; then
+                kill -KILL -- "-$pid" 2>/dev/null
+                sleep 1
+            fi
         fi
     fi
     rm -f "$LOG_DIR/$name.pid"

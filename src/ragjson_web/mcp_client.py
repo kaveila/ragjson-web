@@ -58,16 +58,22 @@ class _MCPWorker:
 
     async def disconnect(self) -> None:
         self._healthy = False
-        if self._session_ctx is not None:
+        # Shutdown cleanup is best-effort. The MCP contexts are anyio-based:
+        # when the subprocess is already gone (e.g. SIGTERM to the process
+        # group), the stdio_client task group can surface CancelledError --
+        # which derives from BaseException, so a plain `except Exception`
+        # would let it escape and crash uvicorn's lifespan shutdown.
+        for attr in ("_session_ctx", "_stdio_ctx"):
+            ctx = getattr(self, attr)
+            if ctx is None:
+                continue
             try:
-                await self._session_ctx.__aexit__(None, None, None)
-            except Exception:
-                pass  # anyio cancel scope may not be in the same task
-        if self._stdio_ctx is not None:
-            try:
-                await self._stdio_ctx.__aexit__(None, None, None)
-            except Exception:
-                pass  # subprocess terminated when parent exits
+                await ctx.__aexit__(None, None, None)
+            except BaseException as exc:
+                logger.opt(exception=exc).debug(
+                    "Worker #{}: ignored error closing {}: {!r}",
+                    self._id, attr.lstrip("_"), exc,
+                )
         self._session = None
         self._session_ctx = None
         self._stdio_ctx = None
@@ -130,9 +136,22 @@ class MCPClientPool:
             raise RuntimeError("No MCP workers could connect")
 
     async def disconnect(self) -> None:
-        """Shut down all worker subprocesss."""
-        for w in self._workers:
-            await w.disconnect()
+        """Shut down all worker subprocesss.
+
+        Workers are disconnected in reverse order: the anyio cancel scopes
+        were entered worker-by-worker during connect() (all in the lifespan
+        task), and anyio requires scopes to be exited in strict LIFO order
+        within the same task. Forward-order exit raises RuntimeError and
+        skips the stdio_client cleanup (stdin close -> graceful child exit),
+        leaking the `rag mcp` subprocesses.
+        """
+        for w in reversed(self._workers):
+            try:
+                await w.disconnect()
+            except BaseException as exc:  # never let one worker block the rest
+                logger.opt(exception=exc).debug(
+                    "Worker #{}: disconnect failed: {!r}", w._id, exc
+                )
         self._workers.clear()
         logger.info("MCP pool shut down")
 
